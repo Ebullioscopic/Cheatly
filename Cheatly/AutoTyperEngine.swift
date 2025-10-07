@@ -36,13 +36,12 @@ final class AutoTyperEngine: ObservableObject {
     @Published private(set) var charactersTyped: Int = 0
     @Published private(set) var totalCommands: Int = 0
 
-    private let queue = DispatchQueue(label: "com.ebullioscopic.cheatly.autotyper", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.githubcopilot.cheatly.autotyper", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
     private var commands: [TypingCommand] = []
     private var currentIndex: Int = 0
     private var settings: TypingSettings
     private let keyboardSender = KeyboardEventSender()
-
     private let autoClosingPairs: [Character: Character] = [
         "(": ")",
         "[": "]",
@@ -219,32 +218,38 @@ final class AutoTyperEngine: ObservableObject {
                 commands.append(.key(.return))
                 skipIndentCount = 0
 
+                guard settings.skipPythonAutoIndent else { break } // deliberate fallthrough out of switch
+
                 let lineStart = startOfLine(in: text, before: index)
                 let previousIndent = leadingIndentation(in: text, startingAt: lineStart)
                 let previousLineEndedWithColon = previousSignificantCharacter(in: text, before: index) == ":"
+                let nextIndex = text.index(after: index)
 
-                if settings.skipPythonAutoIndent {
-                    let nextIndex = text.index(after: index)
-                    if nextIndex < text.endIndex {
-                        let nextIndent = leadingIndentation(in: text, startingAt: nextIndex)
-                        let indentUnit = previousIndent.character == "\t" ? 1 : max(1, settings.pythonIndentWidth)
-                        var expectedAutoIndent = previousIndent.count
-                        if previousLineEndedWithColon {
-                            expectedAutoIndent += indentUnit
-                        }
+                guard nextIndex < text.endIndex else { break }
 
-                        if expectedAutoIndent > nextIndent.count {
-                            let diff = expectedAutoIndent - nextIndent.count
-                            if diff > 0 {
-                                for _ in 0..<diff {
-                                    commands.append(.key(.backspace))
-                                }
-                            }
-                            skipIndentCount = nextIndent.count
-                        } else {
-                            skipIndentCount = min(nextIndent.count, expectedAutoIndent)
+                let nextIndent = leadingIndentation(in: text, startingAt: nextIndex)
+                let indentUnit = previousIndent.character == "\t" ? 1 : max(1, settings.pythonIndentWidth)
+                var expectedIndent = previousIndent.count
+                if previousLineEndedWithColon {
+                    expectedIndent += indentUnit
+                }
+
+                if expectedIndent > nextIndent.count {
+                    let diff = expectedIndent - nextIndent.count
+                    let unit = max(1, indentUnit)
+                    let steps = diff / unit
+                    for _ in 0..<steps {
+                        commands.append(.key(.shiftTab))
+                    }
+                    let remainder = diff % unit
+                    if remainder > 0 {
+                        for _ in 0..<remainder {
+                            commands.append(.key(.backspace))
                         }
                     }
+                    skipIndentCount = nextIndent.count
+                } else {
+                    skipIndentCount = min(nextIndent.count, expectedIndent)
                 }
             case "\t":
                 commands.append(.key(.tab))
@@ -352,7 +357,7 @@ final class AutoTyperEngine: ObservableObject {
         case .text(let string):
             return postUnicode(string)
         case .key(let key):
-            return postKey(key.rawValue)
+            return postKey(key.keyCode, flags: key.modifierFlags)
         }
     }
 
@@ -365,11 +370,13 @@ final class AutoTyperEngine: ObservableObject {
         return true
     }
 
-    private func postKey(_ keyCode: CGKeyCode) -> Bool {
+    private func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags = []) -> Bool {
         guard let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else {
             return false
         }
+        keyDown.flags = flags
+        keyUp.flags = flags
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
         return true
@@ -381,11 +388,34 @@ private enum TypingCommand {
     case key(SpecialKey)
 }
 
-private enum SpecialKey: CGKeyCode {
-    case `return` = 36
-    case tab = 48
-    case rightArrow = 124
-    case backspace = 51
+private enum SpecialKey {
+    case `return`
+    case tab
+    case rightArrow
+    case backspace
+    case shiftTab
+
+    var keyCode: CGKeyCode {
+        switch self {
+        case .return:
+            return 36
+        case .tab, .shiftTab:
+            return 48
+        case .rightArrow:
+            return 124
+        case .backspace:
+            return 51
+        }
+    }
+
+    var modifierFlags: CGEventFlags {
+        switch self {
+        case .shiftTab:
+            return [.maskShift]
+        default:
+            return []
+        }
+    }
 }
 
 #if DEBUG
@@ -411,6 +441,8 @@ private extension TypingCommand {
                 return "KEY(RIGHT)"
             case .backspace:
                 return "KEY(BACKSPACE)"
+            case .shiftTab:
+                return "KEY(SHIFT+TAB)"
             }
         }
     }
