@@ -38,15 +38,28 @@ final class KeyboardLayout {
         }
 
         let keyboardType = UInt32(LMGetKbdType())
-        let modifierCombos: [(OptionBits, CGEventFlags, [CGKeyCode])] = [
-            (OptionBits(0), [], []),
-            (OptionBits(shiftKeyBit), .maskShift, [CGKeyCode(kVK_Shift)]),
-            (OptionBits(optionKeyBit), .maskAlternate, [CGKeyCode(kVK_Option)]),
-            (OptionBits(shiftKeyBit | optionKeyBit), [.maskShift, .maskAlternate], [CGKeyCode(kVK_Shift), CGKeyCode(kVK_Option)])
+        let shiftMask = UInt32(shiftKey) >> 8
+        let optionMask = UInt32(optionKey) >> 8
+        let modifierCombos: [(mask: UInt32, flags: CGEventFlags, keyCodes: [CGKeyCode])] = [
+            (0, [], []),
+            (shiftMask, .maskShift, [CGKeyCode(kVK_Shift)]),
+            (optionMask, .maskAlternate, [CGKeyCode(kVK_Option)]),
+            (shiftMask | optionMask, [.maskShift, .maskAlternate], [CGKeyCode(kVK_Shift), CGKeyCode(kVK_Option)])
         ]
 
         return dataPointer.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { keyboardLayout in
-            var mapping: [Character: KeyStroke] = [:]
+            var mapping: [Character: (stroke: KeyStroke, weight: Int)] = [:]
+
+            func weight(for combo: (mask: UInt32, flags: CGEventFlags, keyCodes: [CGKeyCode])) -> Int {
+                var value = combo.keyCodes.count * 10
+                if combo.flags.contains(.maskAlternate) {
+                    value += 100
+                }
+                if combo.flags.contains(.maskShift) {
+                    value += 1
+                }
+                return value
+            }
 
             for keyCode in 0..<UInt16(128) {
                 for combo in modifierCombos {
@@ -58,7 +71,7 @@ final class KeyboardLayout {
                         keyboardLayout,
                         keyCode,
                         UInt16(kUCKeyActionDisplay),
-                        combo.0,
+                        combo.mask,
                         keyboardType,
                         OptionBits(kUCKeyTranslateNoDeadKeysBit),
                         &deadKeyState,
@@ -71,14 +84,25 @@ final class KeyboardLayout {
                     let string = String(utf16CodeUnits: chars, count: length)
                     guard string.count == 1, let character = string.first else { continue }
 
-                    if mapping[character] == nil {
-                        let stroke = KeyStroke(keyCode: CGKeyCode(keyCode), flags: combo.1, modifierKeyCodes: combo.2)
-                        mapping[character] = stroke
+                    let stroke = KeyStroke(keyCode: CGKeyCode(keyCode), flags: combo.flags, modifierKeyCodes: combo.keyCodes)
+                    let candidateWeight = weight(for: combo)
+
+                    if let existing = mapping[character] {
+                        if candidateWeight < existing.weight {
+                            mapping[character] = (stroke, candidateWeight)
+                        }
+                    } else {
+                        mapping[character] = (stroke, candidateWeight)
                     }
                 }
             }
 
-            return mapping
+            var resolved: [Character: KeyStroke] = [:]
+            for (character, value) in mapping {
+                resolved[character] = value.stroke
+            }
+
+            return resolved
         }
     }
 }

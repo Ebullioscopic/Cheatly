@@ -217,14 +217,33 @@ final class AutoTyperEngine: ObservableObject {
                 break
             case "\n":
                 commands.append(.key(.return))
-                if settings.skipPythonAutoIndent,
-                   previousSignificantCharacter(in: text, before: index) == ":" {
-                    let indent = leadingIndentation(in: text, startingAt: text.index(after: index))
-                    if indent.character == "\t" {
-                        skipIndentCount = min(indent.count, 1)
-                    } else if indent.character == " " {
-                        let width = max(1, settings.pythonIndentWidth)
-                        skipIndentCount = min(indent.count, width)
+                skipIndentCount = 0
+
+                let lineStart = startOfLine(in: text, before: index)
+                let previousIndent = leadingIndentation(in: text, startingAt: lineStart)
+                let previousLineEndedWithColon = previousSignificantCharacter(in: text, before: index) == ":"
+
+                if settings.skipPythonAutoIndent {
+                    let nextIndex = text.index(after: index)
+                    if nextIndex < text.endIndex {
+                        let nextIndent = leadingIndentation(in: text, startingAt: nextIndex)
+                        let indentUnit = previousIndent.character == "\t" ? 1 : max(1, settings.pythonIndentWidth)
+                        var expectedAutoIndent = previousIndent.count
+                        if previousLineEndedWithColon {
+                            expectedAutoIndent += indentUnit
+                        }
+
+                        if expectedAutoIndent > nextIndent.count {
+                            let diff = expectedAutoIndent - nextIndent.count
+                            if diff > 0 {
+                                for _ in 0..<diff {
+                                    commands.append(.key(.backspace))
+                                }
+                            }
+                            skipIndentCount = nextIndent.count
+                        } else {
+                            skipIndentCount = min(nextIndent.count, expectedAutoIndent)
+                        }
                     }
                 }
             case "\t":
@@ -292,6 +311,18 @@ final class AutoTyperEngine: ObservableObject {
         return (indentCharacter, count)
     }
 
+    private func startOfLine(in text: String, before index: String.Index) -> String.Index {
+        var position = index
+        while position > text.startIndex {
+            let previousIndex = text.index(before: position)
+            if text[previousIndex] == "\n" {
+                return text.index(after: previousIndex)
+            }
+            position = previousIndex
+        }
+        return text.startIndex
+    }
+
     private func handleQuoteIfNeeded(_ character: Character,
                                      in text: String,
                                      at index: String.Index,
@@ -354,6 +385,7 @@ private enum SpecialKey: CGKeyCode {
     case `return` = 36
     case tab = 48
     case rightArrow = 124
+    case backspace = 51
 }
 
 #if DEBUG
@@ -377,6 +409,8 @@ private extension TypingCommand {
                 return "KEY(TAB)"
             case .rightArrow:
                 return "KEY(RIGHT)"
+            case .backspace:
+                return "KEY(BACKSPACE)"
             }
         }
     }
