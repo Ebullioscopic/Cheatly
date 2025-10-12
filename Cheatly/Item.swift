@@ -1,18 +1,28 @@
 //
-//  Item.swift
+//  SampleSnippets.swift
 //  Cheatly
 //
 //  Created by Hariharan Mudaliar on 07/10/25.
 //
 
 import Foundation
-import SwiftData
 
-@Model
-final class Item {
-    var timestamp: Date
-    
-    init(timestamp: Date) {
-        self.timestamp = timestamp
-    }
+enum SampleSnippets {
+    static let pythonLoop = """
+for i in range(3):
+    print(i)
+"""
+
+    static let swiftExample = #"""
+func greet(_ name: String) {
+    print("Hello, \(name)!")
+}
+
+greet("Cheatly")
+"""#
+
+    static let plainText = """
+Remember to focus the target field before pressing Play.
+Use Pause if you need to reposition the cursor mid-way.
+"""
 }
