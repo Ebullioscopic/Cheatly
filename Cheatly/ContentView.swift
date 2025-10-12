@@ -133,7 +133,8 @@ struct ContentView: View {
                     HStack {
                         Text("Speed")
                         Spacer()
-                        Text("\(Int(viewModel.settings.charactersPerSecond)) chars/s")
+                        let speedLabel = "\(Int(viewModel.settings.charactersPerSecond)) chars/s"
+                        Text(viewModel.settings.vmwareCompatibilityMode ? "\(speedLabel) · VMware slow mode" : speedLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -153,6 +154,15 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Python auto-indentation guard")
                         Text("Avoid duplicating indentation when editors insert spaces after a colon.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle(isOn: settingsBinding(\.vmwareCompatibilityMode)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("VMware compatibility mode")
+                        Text("Adds start-up and per-key pauses so remote Windows sessions keep up with the keystrokes.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

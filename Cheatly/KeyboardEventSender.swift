@@ -9,6 +9,14 @@ import Foundation
 import ApplicationServices
 import Carbon.HIToolbox
 
+@_silgen_name("AXUIElementPostKeyboardEvent")
+private func AXUIElementPostKeyboardEventShim(_ application: AXUIElement, _ keyChar: CGCharCode, _ virtualKey: CGKeyCode, _ keyDown: Bool) -> AXError
+
+enum KeyboardEmissionMode {
+    case standard
+    case unicodePreferred
+}
+
 struct KeyStroke {
     let keyCode: CGKeyCode
     let flags: CGEventFlags
@@ -109,14 +117,41 @@ final class KeyboardLayout {
 
 final class KeyboardEventSender {
     private let layout: KeyboardLayout
-    private let eventSource: CGEventSource?
+    private var eventSource: CGEventSource?
+    private var keyHoldDuration: TimeInterval = 0
+    private var emissionMode: KeyboardEmissionMode = .standard
+    private let systemWideElement: AXUIElement
 
     init() {
         layout = KeyboardLayout()
-        eventSource = CGEventSource(stateID: .combinedSessionState)
+        systemWideElement = AXUIElementCreateSystemWide()
+        configure(keyHoldDuration: 0, emissionMode: .standard)
+    }
+
+    func configure(keyHoldDuration: TimeInterval, emissionMode: KeyboardEmissionMode) {
+        self.keyHoldDuration = max(0, keyHoldDuration)
+        self.emissionMode = emissionMode
+
+        let stateID: CGEventSourceStateID = (emissionMode == .unicodePreferred) ? .hidSystemState : .combinedSessionState
+        if let source = CGEventSource(stateID: stateID) {
+            source.localEventsSuppressionInterval = 0
+            source.keyboardType = CGEventSourceKeyboardType(UInt32(LMGetKbdType()))
+            eventSource = source
+        } else {
+            eventSource = nil
+        }
     }
 
     func send(character: Character) -> Bool {
+        switch emissionMode {
+        case .standard:
+            return sendStandard(character)
+        case .unicodePreferred:
+            return sendUnicodePreferred(character)
+        }
+    }
+
+    private func sendStandard(_ character: Character) -> Bool {
         if character == "\n" {
             return sendKeyCode(CGKeyCode(kVK_Return))
         }
@@ -132,13 +167,30 @@ final class KeyboardEventSender {
         return sendUnicodeFallback(character)
     }
 
-    private func send(stroke: KeyStroke) -> Bool {
+    private func sendUnicodePreferred(_ character: Character) -> Bool {
+        if character == "\n" {
+            return sendAccessibilityKey(CGKeyCode(kVK_Return), unicode: UniChar(0x000D))
+        }
+
+        if character == "\t" {
+            return sendAccessibilityKey(CGKeyCode(kVK_Tab), unicode: UniChar(0x0009))
+        }
+
+        if let stroke = layout.keyStroke(for: character) {
+            return sendAccessibilityStroke(stroke)
+        }
+
+        return sendAccessibilityCharacter(character)
+    }
+
+    private func send(stroke: KeyStroke, unicodeCharacter: Character? = nil) -> Bool {
         guard let source = eventSource else { return false }
 
         for modifier in stroke.modifierKeyCodes {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: true) else { return false }
             down.flags = flags(forModifierKeyCode: modifier)
             down.post(tap: .cghidEventTap)
+            holdIfNeeded()
         }
 
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: stroke.keyCode, keyDown: true),
@@ -146,10 +198,20 @@ final class KeyboardEventSender {
             return false
         }
 
+        if let unicodeCharacter {
+            let utf16 = Array(String(unicodeCharacter).utf16)
+            utf16.withUnsafeBufferPointer { buffer in
+                keyDown.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                keyUp.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+        }
+
         keyDown.flags = stroke.flags
         keyUp.flags = stroke.flags
         keyDown.post(tap: .cghidEventTap)
+        holdIfNeeded()
         keyUp.post(tap: .cghidEventTap)
+        holdIfNeeded()
 
         for modifier in stroke.modifierKeyCodes.reversed() {
             guard let up = CGEvent(keyboardEventSource: source, virtualKey: modifier, keyDown: false) else { return false }
@@ -160,15 +222,76 @@ final class KeyboardEventSender {
         return true
     }
 
-    private func sendKeyCode(_ keyCode: CGKeyCode) -> Bool {
+    private func sendAccessibilityStroke(_ stroke: KeyStroke) -> Bool {
+        for modifier in stroke.modifierKeyCodes {
+            guard postAccessibilityKey(modifier, isKeyDown: true) else { return false }
+            holdIfNeeded()
+        }
+
+        guard postAccessibilityKey(stroke.keyCode, isKeyDown: true) else { return false }
+        holdIfNeeded()
+        guard postAccessibilityKey(stroke.keyCode, isKeyDown: false) else { return false }
+        holdIfNeeded()
+
+        for modifier in stroke.modifierKeyCodes.reversed() {
+            guard postAccessibilityKey(modifier, isKeyDown: false) else { return false }
+            holdIfNeeded()
+        }
+
+        return true
+    }
+
+    private func sendAccessibilityKey(_ keyCode: CGKeyCode, unicode: UniChar? = nil) -> Bool {
+        guard postAccessibilityKey(keyCode, isKeyDown: true, unicode: unicode) else { return false }
+        holdIfNeeded()
+        guard postAccessibilityKey(keyCode, isKeyDown: false, unicode: unicode) else { return false }
+        holdIfNeeded()
+        return true
+    }
+
+    private func sendAccessibilityCharacter(_ character: Character) -> Bool {
+        var success = true
+        for scalar in character.unicodeScalars {
+            let value = UniChar(scalar.value)
+            if !postAccessibilityKey(0, isKeyDown: true, unicode: value) {
+                success = false
+                break
+            }
+            holdIfNeeded()
+            if !postAccessibilityKey(0, isKeyDown: false, unicode: value) {
+                success = false
+                break
+            }
+            holdIfNeeded()
+        }
+        return success
+    }
+
+    private func postAccessibilityKey(_ keyCode: CGKeyCode, isKeyDown: Bool, unicode: UniChar? = nil) -> Bool {
+        let charCode = unicode.map { CGCharCode($0) } ?? CGCharCode(0)
+        let error = AXUIElementPostKeyboardEventShim(systemWideElement, charCode, keyCode, isKeyDown)
+        return error == .success
+    }
+
+    private func sendKeyCode(_ keyCode: CGKeyCode, unicodeCharacter: Character? = nil) -> Bool {
         guard let source = eventSource,
               let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
             return false
         }
 
+        if let unicodeCharacter {
+            let utf16 = Array(String(unicodeCharacter).utf16)
+            utf16.withUnsafeBufferPointer { buffer in
+                keyDown.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+                keyUp.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            }
+        }
+
         keyDown.post(tap: .cghidEventTap)
+        holdIfNeeded()
         keyUp.post(tap: .cghidEventTap)
+        holdIfNeeded()
         return true
     }
 
@@ -186,7 +309,9 @@ final class KeyboardEventSender {
                 keyUp.keyboardSetUnicodeString(stringLength: 1, unicodeString: pointer)
             }
             keyDown.post(tap: .cghidEventTap)
+            holdIfNeeded()
             keyUp.post(tap: .cghidEventTap)
+            holdIfNeeded()
         }
         return true
     }
@@ -204,5 +329,10 @@ final class KeyboardEventSender {
         default:
             return []
         }
+    }
+
+    private func holdIfNeeded() {
+        guard keyHoldDuration > 0 else { return }
+        Thread.sleep(forTimeInterval: keyHoldDuration)
     }
 }

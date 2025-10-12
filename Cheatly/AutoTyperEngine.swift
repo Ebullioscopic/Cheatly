@@ -14,11 +14,36 @@ struct TypingSettings: Equatable {
     var codeFriendlyMode: Bool = true
     var skipPythonAutoIndent: Bool = true
     var pythonIndentWidth: Int = 4
+    var vmwareCompatibilityMode: Bool = false
 
     var typingInterval: TimeInterval {
         let minimumInterval = 0.02
         let cps = max(charactersPerSecond, 0.5)
-        return max(1.0 / cps, minimumInterval)
+        let base = max(1.0 / cps, minimumInterval)
+        if vmwareCompatibilityMode {
+            return max(base * 4.0, 0.12)
+        }
+        return base
+    }
+
+    var startDelay: TimeInterval {
+        vmwareCompatibilityMode ? 0.8 : 0
+    }
+
+    var interEventPause: TimeInterval {
+        vmwareCompatibilityMode ? 0.06 : 0
+    }
+
+    var keyHoldDuration: TimeInterval {
+        vmwareCompatibilityMode ? 0.07 : 0
+    }
+
+    var shouldSkipAutoIndent: Bool {
+        skipPythonAutoIndent && !vmwareCompatibilityMode
+    }
+
+    var shouldUseCodeFriendlyMode: Bool {
+        codeFriendlyMode && !vmwareCompatibilityMode
     }
 }
 
@@ -52,6 +77,8 @@ final class AutoTyperEngine: ObservableObject {
 
     init(settings: TypingSettings = TypingSettings()) {
         self.settings = settings
+        keyboardSender.configure(keyHoldDuration: settings.keyHoldDuration,
+                                 emissionMode: settings.vmwareCompatibilityMode ? .unicodePreferred : .standard)
     }
 
     func update(settings: TypingSettings) {
@@ -59,6 +86,8 @@ final class AutoTyperEngine: ObservableObject {
             guard let self else { return }
             let intervalChanged = abs(settings.typingInterval - self.settings.typingInterval) > .ulpOfOne
             self.settings = settings
+            self.keyboardSender.configure(keyHoldDuration: settings.keyHoldDuration,
+                                          emissionMode: settings.vmwareCompatibilityMode ? .unicodePreferred : .standard)
             if intervalChanged, self.timer != nil {
                 self.scheduleTimer()
             }
@@ -156,7 +185,8 @@ final class AutoTyperEngine: ObservableObject {
             timer.cancel()
         }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: settings.typingInterval)
+        let initialDelay = settings.startDelay
+        timer.schedule(deadline: .now() + initialDelay, repeating: settings.typingInterval)
         timer.setEventHandler { [weak self] in
             self?.tick()
         }
@@ -196,8 +226,9 @@ final class AutoTyperEngine: ObservableObject {
     }
 
     private func buildCommands(for text: String) -> [TypingCommand] {
-        var commands: [TypingCommand] = []
-        var stack: [Character] = []
+    var commands: [TypingCommand] = []
+    var stack: [Character] = []
+    let useCodeFriendly = settings.shouldUseCodeFriendlyMode
         var index = text.startIndex
         var skipIndentCount = 0
 
@@ -254,13 +285,13 @@ final class AutoTyperEngine: ObservableObject {
             case "\t":
                 commands.append(.key(.tab))
             default:
-                if settings.codeFriendlyMode,
+                if useCodeFriendly,
                    handleQuoteIfNeeded(char, in: text, at: index, stack: &stack, commands: &commands) {
                     index = text.index(after: index)
                     continue
                 }
 
-                if settings.codeFriendlyMode,
+                if useCodeFriendly,
                    let expected = stack.last,
                    expected == char {
                     commands.append(.key(.rightArrow))
@@ -270,7 +301,7 @@ final class AutoTyperEngine: ObservableObject {
                 }
 
                 commands.append(.text(String(char)))
-                if settings.codeFriendlyMode, let closing = autoClosingPairs[char] {
+                if useCodeFriendly, let closing = autoClosingPairs[char] {
                     stack.append(closing)
                 }
             }
@@ -357,6 +388,16 @@ final class AutoTyperEngine: ObservableObject {
         case .text(let string):
             return postUnicode(string)
         case .key(let key):
+            if settings.vmwareCompatibilityMode {
+                switch key {
+                case .return:
+                    return postUnicode("\n")
+                case .tab:
+                    return postUnicode("\t")
+                default:
+                    break
+                }
+            }
             return postKey(key.keyCode, flags: key.modifierFlags)
         }
     }
@@ -366,6 +407,7 @@ final class AutoTyperEngine: ObservableObject {
             if !keyboardSender.send(character: character) {
                 return false
             }
+            applyCompatibilityPause()
         }
         return true
     }
@@ -379,7 +421,14 @@ final class AutoTyperEngine: ObservableObject {
         keyUp.flags = flags
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
+        applyCompatibilityPause()
         return true
+    }
+
+    private func applyCompatibilityPause() {
+        let pause = settings.interEventPause
+        guard pause > 0 else { return }
+        Thread.sleep(forTimeInterval: pause)
     }
 }
 
